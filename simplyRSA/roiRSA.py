@@ -72,11 +72,15 @@ def bootstrap_rdm(brain_rdm, model, bts_iters=100000, corr_method="spearman", jo
     def bootstrap_iter(iter):
         
         iter_results = {}
-        # Shuffle the matrix with random state
+
+        # Shuffle the brain matrix with random state
+        shuff_roi = brain_rdm.sample(frac=1,axis=1,random_state=iter).sample(frac=1,random_state=iter)
+
+        # Shuffle the model matrix with random state
         shuff = model.sample(frac=1,axis=1, random_state=iter).sample(frac=1,random_state=iter)    
 
         # Flatten the brain RDM and the shuffled model
-        flat_brain = brain_rdm.values.flatten()
+        flat_brain = shuff_roi.values.flatten()
         flat_shuff = shuff.values.flatten()
         
         # Calculate correlation with given model and extract values
@@ -101,40 +105,46 @@ def bootstrap_rdm(brain_rdm, model, bts_iters=100000, corr_method="spearman", jo
 
 # Function to extract dict of ROIs from folder
 
-def getROIs(roidir,func_path):
-    """Given a directory with binary ROIs in Nifti format, reads them, resamples them
-    to the functional space, and creates a boolean mask for the ROI.
+def getROIs(roidir, func_path, resample=True):
+    """Load binary ROI masks, optionally resampling them to the functional grid.
 
-    Args:
-        roidir (str): FULL path to the ROI directory
-        func_path (str): FULL path to the functional image
-
-    Returns:
-        dict: Dictionary with ROI labels as keys, and boolean masks (np.array) as 
-            values. Note: labels are extracted from the filename:
-                inferior_frontal.nii = inferior_frontal
+    With resample=False, ROI voxel indices are used directly when the ROI and
+    functional image have the same spatial shape, so use this only when they
+    are already aligned in voxel-index space. ROIs with a different shape are
+    resampled to the functional grid.
     """
+    func = nib.load(func_path)
+    func_shape = tuple(func.shape[:3])
 
-    roifiles = os.listdir(roidir)
-    def readROI(roifile):
-        roilabel = roifile.split(".")[0]    # Extract ROI name from filename
-        # Read images
-        func = nib.load(func_path)
-        roi = nib.load(os.path.join(roidir,roifile))
+    roifiles = sorted(
+        name for name in os.listdir(roidir)
+        if name.lower().endswith((".nii", ".nii.gz"))
+        and os.path.isfile(os.path.join(roidir, name))
+    )
+    if not roifiles:
+        raise ValueError(f"No NIfTI ROI files found in {roidir}")
 
-        # Resample the ROI to match functional image grid
-        roi = resample_to_img(roi, func, interpolation="nearest")
+    roimasks = {}
 
-        # Create output boolean mask 
-        roimask = roi.get_fdata() != 0
+    for roifile in tqdm(roifiles, desc="Getting ROI masks"):
+        path = os.path.join(roidir, roifile)
+        roi = nib.load(path)
 
-        return roilabel, roimask
-    
-    results = Parallel(n_jobs=5)(delayed(
-        readROI)(file) for file in tqdm(roifiles, desc="Getting ROI masks")
-        )
-    
-    roimasks = {label:roimask for label, roimask in results}
+        if resample or tuple(roi.shape[:3]) != func_shape:
+            roi = resample_to_img(roi, func, interpolation="nearest")
+
+        if tuple(roi.shape[:3]) != func_shape:
+            raise ValueError(
+                f"Resampled ROI {roifile} has shape {roi.shape[:3]}, "
+                f"expected {func_shape}."
+            )
+
+        if roifile.lower().endswith(".nii.gz"):
+            label = roifile[:-7]
+        else:
+            label = os.path.splitext(roifile)[0]
+
+        roimasks[label] = np.asarray(roi.dataobj) != 0
 
     return roimasks
 
